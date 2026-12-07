@@ -1610,21 +1610,3 @@ with tabs[11]:
             key=f"export_{table_name}_csv",
             disabled=not rows,
         )
-
-    st.divider()
-    st.markdown("### 竞赛演示前检查")
-    checks = [
-        "确认 .env 中的模型配置可用，且没有把API密钥放进公开代码。",
-        "确认 data/zhixue.db 已备份，演示数据不包含真实个人隐私。",
-        "准备一份可公开展示的课程PDF和一段简单Python错误代码。",
-        "提前准备智能出题、错题复习、成绩录入和成长报告的演示流程。",
-        "演示前重新启动应用，检查页面加载、数据库读写和PDF导出。",
-    ]
-    for item in checks:
-        st.write(f"- {item}")
-
-    st.info(
-        "安全提示：当前备份功能只负责下载备份，不会自动覆盖或恢复数据库。"
-        "恢复数据前请先关闭应用并保留一份当前数据库副本，避免误覆盖。"
-    )
-
