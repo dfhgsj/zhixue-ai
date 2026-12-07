@@ -999,7 +999,7 @@ with tabs[9]:
         min(100, round(len(profile_score_rows) / 5 * 100, 1)),
         min(100, round(len(knowledge_points_seen) / 5 * 100, 1)),
     ]
-        try:
+    try:
         import matplotlib.pyplot as plt
         import numpy as np
         import glob
