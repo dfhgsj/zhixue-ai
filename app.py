@@ -999,41 +999,84 @@ with tabs[9]:
         min(100, round(len(profile_score_rows) / 5 * 100, 1)),
         min(100, round(len(knowledge_points_seen) / 5 * 100, 1)),
     ]
-    try:
+        try:
         import matplotlib.pyplot as plt
         import numpy as np
+        import glob
+        from matplotlib import font_manager
 
-        # 中文字体优先使用 Windows 常见字体，避免雷达图标签显示为方框
-        plt.rcParams["font.sans-serif"] = [
-            "Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "DejaVu Sans"
-        ]
+        # 自动查找并加载 Linux 环境中的 Noto CJK 中文字体
+        font_candidates = glob.glob(
+            "/usr/share/fonts/**/*NotoSansCJK*.*",
+            recursive=True
+        )
+
+        cjk_font = None
+
+        if font_candidates:
+            font_path = font_candidates[0]
+            font_manager.fontManager.addfont(font_path)
+            cjk_font = font_manager.FontProperties(fname=font_path)
+            plt.rcParams["font.family"] = cjk_font.get_name()
+
         plt.rcParams["axes.unicode_minus"] = False
 
-        angles = np.linspace(0, 2 * np.pi, len(radar_labels), endpoint=False).tolist()
+        angles = np.linspace(
+            0, 2 * np.pi, len(radar_labels), endpoint=False
+        ).tolist()
+
         radar_plot_values = radar_values + radar_values[:1]
         radar_plot_angles = angles + angles[:1]
 
-        # 缩小画布，并放在页面中间，避免雷达图占满整页
         fig = plt.figure(figsize=(4.8, 4.2), dpi=100)
         ax = fig.add_subplot(111, polar=True)
+
         ax.set_theta_offset(np.pi / 2)
         ax.set_theta_direction(-1)
-        ax.set_thetagrids(np.degrees(angles), radar_labels, fontsize=9)
+
+        if cjk_font:
+            ax.set_thetagrids(
+                np.degrees(angles),
+                radar_labels,
+                fontsize=9,
+                fontproperties=cjk_font
+            )
+        else:
+            ax.set_thetagrids(
+                np.degrees(angles),
+                radar_labels,
+                fontsize=9
+            )
+
         ax.set_ylim(0, 100)
         ax.set_yticks([20, 40, 60, 80, 100])
-        ax.set_yticklabels(["20", "40", "60", "80", "100"], fontsize=8)
-        ax.plot(radar_plot_angles, radar_plot_values, linewidth=2, marker="o")
+        ax.set_yticklabels(
+            ["20", "40", "60", "80", "100"],
+            fontsize=8
+        )
+
+        ax.plot(
+            radar_plot_angles,
+            radar_plot_values,
+            linewidth=2,
+            marker="o"
+        )
         ax.fill(radar_plot_angles, radar_plot_values, alpha=0.18)
         ax.grid(True, alpha=0.35)
+
         fig.tight_layout()
 
         left_col, chart_col, right_col = st.columns([1, 2, 1])
+
         with chart_col:
             st.pyplot(fig, use_container_width=False)
-        plt.close(fig)
-    except Exception as chart_error:
-        st.warning(f"雷达图暂时无法绘制：{chart_error}。下方仍显示各项指标。")
 
+        plt.close(fig)
+
+    except Exception as chart_error:
+        st.warning(
+            f"雷达图暂时无法绘制：{chart_error}。下方仍显示各项指标。"
+        )
     st.dataframe(
         [{"指标": label, "当前值": f"{value:.1f}%"} for label, value in zip(radar_labels, radar_values)],
         use_container_width=True,
