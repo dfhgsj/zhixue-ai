@@ -95,7 +95,7 @@ def save_wrong_answer(
     knowledge_point="待识别", error_type="其他"
 ):
     """保存当前学生的错题记录。"""
-    get_supabase().table("wrong_answers").insert({
+    get_supabase().table("wrong_answer").insert({
         "user_id": current_user_id(),
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "code": str(code)[:10000],
@@ -714,7 +714,7 @@ with tabs[6]:
     rows = [
         (r.get("id"), r.get("created_at", ""), r.get("code", ""), r.get("error", ""),
          r.get("diagnosis", ""), r.get("corrected_code", ""), r.get("topic", ""), r.get("status", "未复习"))
-        for r in sb.table("wrong_answers").select("*").eq("user_id", USER_ID).order("created_at", desc=True).execute().data
+        for r in sb.table("wrong_answer").select("*").eq("user_id", USER_ID).order("created_at", desc=True).execute().data
     ]
     # 错题统计
     total = len(rows)
@@ -763,13 +763,13 @@ with tabs[6]:
                         "✅ 标记已复习",
                         key=f"review_{wrong_id}"
                     ):
-                        sb.table("wrong_answers").update({"status": "已复习"}).eq("id", wrong_id).eq("user_id", USER_ID).execute()
+                        sb.table("wrong_answer").update({"status": "已复习"}).eq("id", wrong_id).eq("user_id", USER_ID).execute()
                         st.rerun()
                 if col_b.button(
                     "🗑️ 删除错题",
                     key=f"delete_{wrong_id}"
                 ):
-                    sb.table("wrong_answers").delete().eq("id", wrong_id).eq("user_id", USER_ID).execute()
+                    sb.table("wrong_answer").delete().eq("id", wrong_id).eq("user_id", USER_ID).execute()
                     st.rerun()
 
 # ==============================
@@ -780,7 +780,7 @@ with tabs[7]:
     st.write("汇总学习活动与错题复习情况，帮助学生了解学习进度。")
 
     log_data = sb.table("learning_log").select("created_at,module,prompt").eq("user_id", USER_ID).execute().data
-    wrong_data = sb.table("wrong_answers").select("status").eq("user_id", USER_ID).execute().data
+    wrong_data = sb.table("wrong_answer").select("status").eq("user_id", USER_ID).execute().data
     learning_total = len(log_data)
     wrong_total = len(wrong_data)
     reviewed_total = sum(1 for r in wrong_data if r.get("status") == "已复习")
@@ -861,7 +861,7 @@ with tabs[8]:
     weak_rows = [
         (r.get("knowledge_point"), r.get("topic"), r.get("diagnosis"), r.get("error"),
          r.get("code"), r.get("status"), r.get("error_type"))
-        for r in sb.table("wrong_answers").select("*").eq("user_id", USER_ID).order("created_at", desc=True).execute().data
+        for r in sb.table("wrong_answer").select("*").eq("user_id", USER_ID).order("created_at", desc=True).execute().data
     ]
 
     if not weak_rows:
@@ -951,7 +951,7 @@ with tabs[9]:
     profile_wrong_rows = [
         (r.get("knowledge_point"), r.get("topic"), r.get("diagnosis"), r.get("error"),
          r.get("code"), r.get("status"), r.get("error_type"))
-        for r in sb.table("wrong_answers").select("*").eq("user_id", USER_ID).execute().data
+        for r in sb.table("wrong_answer").select("*").eq("user_id", USER_ID).execute().data
     ]
     profile_log_rows = [
         (r.get("created_at", ""), r.get("module", ""), r.get("prompt", ""))
@@ -1513,7 +1513,7 @@ with tabs[11]:
 
     table_specs = {
         "learning_log": ("学习活动记录", "学习活动记录.csv"),
-        "wrong_answers": ("AI智能错题本", "AI智能错题本.csv"),
+        "wrong_answer": ("AI智能错题本", "AI智能错题本.csv"),
         "exam_scores": ("学习成绩记录", "学习成绩记录.csv"),
     }
     cloud_data = {}
