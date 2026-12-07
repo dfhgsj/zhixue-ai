@@ -1,10 +1,8 @@
 import os
-import sqlite3
 import sys
 import subprocess
 import tempfile
 from datetime import datetime
-from pathlib import Path
 import re
 import json
 import io
@@ -14,117 +12,102 @@ import streamlit as st
 from dotenv import load_dotenv
 from openai import OpenAI
 from pypdf import PdfReader
+from supabase import create_client
 
 load_dotenv()
-DB_PATH = Path("data/zhixue.db")
-DB_PATH.parent.mkdir(exist_ok=True)
 
 st.set_page_config(page_title="智学AI", page_icon="🎓", layout="wide")
 
-def init_db():
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS learning_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                created_at TEXT NOT NULL,
-                module TEXT NOT NULL,
-                prompt TEXT NOT NULL,
-                result TEXT NOT NULL
-            )
-        """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS wrong_answers (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                created_at TEXT NOT NULL,
-                code TEXT NOT NULL,
-                error TEXT,
-                diagnosis TEXT,
-                corrected_code TEXT,
-                topic TEXT,
-                status TEXT NOT NULL DEFAULT '未复习'
-            )
-        """)
-                # 自动检查并升级错题数据库结构
-        columns = {
-            row[1]
-            for row in conn.execute(
-                "PRAGMA table_info(wrong_answers)"
-            ).fetchall()
-        }
 
-        if "knowledge_point" not in columns:
-            conn.execute(
-                "ALTER TABLE wrong_answers ADD COLUMN knowledge_point TEXT"
-            )
+def get_supabase():
+    """创建并缓存当前浏览器会话的 Supabase 客户端。"""
+    if "supabase_client" not in st.session_state:
+        try:
+            url = st.secrets["SUPABASE_URL"]
+            key = st.secrets["SUPABASE_KEY"]
+        except Exception:
+            st.error("缺少 Supabase 配置。请在 Streamlit Secrets 中设置 SUPABASE_URL 和 SUPABASE_KEY。")
+            st.stop()
+        st.session_state["supabase_client"] = create_client(url, key)
+    return st.session_state["supabase_client"]
 
-        if "error_type" not in columns:
-            conn.execute(
-                "ALTER TABLE wrong_answers ADD COLUMN error_type TEXT"
-            )
 
-        # 第11项：学生学习成绩管理。使用独立数据表，不修改原有业务表。
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS exam_scores (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                exam_date TEXT NOT NULL,
-                exam_name TEXT NOT NULL,
-                subject TEXT NOT NULL DEFAULT 'Python',
-                total_questions INTEGER NOT NULL,
-                correct_questions INTEGER NOT NULL,
-                duration_minutes REAL NOT NULL DEFAULT 0,
-                notes TEXT DEFAULT '',
-                created_at TEXT NOT NULL
-            )
-        """)
+def show_auth():
+    """学生注册、登录和退出。"""
+    sb = get_supabase()
+    st.title("🎓 智学AI")
+    st.subheader("学生账号")
+    login_tab, signup_tab = st.tabs(["登录", "注册"])
+    with login_tab:
+        with st.form("student_login_form"):
+            email = st.text_input("邮箱", key="login_email")
+            password = st.text_input("密码", type="password", key="login_password")
+            submitted = st.form_submit_button("登录", use_container_width=True)
+        if submitted:
+            try:
+                result = sb.auth.sign_in_with_password({"email": email.strip(), "password": password})
+                st.session_state["student_user"] = result.user
+                st.success("登录成功！")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"登录失败：{exc}")
+    with signup_tab:
+        with st.form("student_signup_form"):
+            email = st.text_input("注册邮箱", key="signup_email")
+            password = st.text_input("设置密码（至少6位）", type="password", key="signup_password")
+            password2 = st.text_input("再次输入密码", type="password", key="signup_password2")
+            submitted = st.form_submit_button("注册账号", use_container_width=True)
+        if submitted:
+            if not email.strip() or len(password) < 6:
+                st.error("请填写有效邮箱，密码至少6位。")
+            elif password != password2:
+                st.error("两次输入的密码不一致。")
+            else:
+                try:
+                    result = sb.auth.sign_up({"email": email.strip(), "password": password})
+                    if result.session:
+                        st.session_state["student_user"] = result.user
+                        st.success("注册成功！")
+                        st.rerun()
+                    else:
+                        st.success("注册申请已提交，请先到邮箱完成验证，再返回登录。")
+                except Exception as exc:
+                    st.error(f"注册失败：{exc}")
+
+
+def current_user_id():
+    user = st.session_state.get("student_user")
+    return str(user.id) if user else None
+
 
 def save_log(module, prompt, result):
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            "INSERT INTO learning_log(created_at,module,prompt,result) VALUES(?,?,?,?)",
-            (datetime.now().isoformat(timespec="seconds"), module, prompt[:1000], result[:4000])
-        )
+    get_supabase().table("learning_log").insert({
+        "user_id": current_user_id(),
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "module": module,
+        "prompt": prompt[:1000],
+        "result": result[:4000],
+    }).execute()
 
 
 def save_wrong_answer(
-    code,
-    error,
-    diagnosis,
-    corrected_code="",
-    topic="未分类",
-    knowledge_point="待识别",
-    error_type="其他"
+    code, error, diagnosis, corrected_code="", topic="未分类",
+    knowledge_point="待识别", error_type="其他"
 ):
-    """保存学生的错题记录"""
+    """保存当前学生的错题记录。"""
+    get_supabase().table("wrong_answers").insert({
+        "user_id": current_user_id(),
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "code": str(code)[:10000],
+        "error": str(error)[:4000],
+        "diagnosis": str(diagnosis)[:8000],
+        "corrected_code": str(corrected_code)[:10000],
+        "topic": str(topic)[:100],
+        "status": "未复习",
+        "knowledge_point": str(knowledge_point)[:100],
+        "error_type": str(error_type)[:100],
+    }).execute()
 
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            """
-            INSERT INTO wrong_answers
-            (
-                created_at,
-                code,
-                error,
-                diagnosis,
-                corrected_code,
-                topic,
-                status,
-                knowledge_point,
-                error_type
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                datetime.now().isoformat(timespec="seconds"),
-                str(code)[:10000],
-                str(error)[:4000],
-                str(diagnosis)[:8000],
-                str(corrected_code)[:10000],
-                str(topic)[:100],
-                "未复习",
-                str(knowledge_point)[:100],
-                str(error_type)[:100]
-            )
-        )
 
 def get_client():
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
@@ -344,13 +327,25 @@ def run_python_code(code, timeout=5):
 
     except Exception as e:
         return False, str(e)
-    init_db()
 
-init_db()
+# 云端账号初始化：未登录时只显示注册/登录界面
+sb = get_supabase()
+if not st.session_state.get("student_user"):
+    show_auth()
+    st.stop()
+
+USER_ID = current_user_id()
 st.title("🎓 智学AI")
 st.caption("面向计算机专业学生的智能学习与代码辅导平台 · 竞赛原型 · V5.3 学生成长报告版")
 
 with st.sidebar:
+    if st.button("退出登录", use_container_width=True):
+        try:
+            sb.auth.sign_out()
+        finally:
+            st.session_state.pop("student_user", None)
+            st.rerun()
+    st.caption(f"当前账号：{st.session_state['student_user'].email}")
     st.subheader("项目导航")
     st.write("课程知识库 · 代码解释 · 代码诊断 · 智能出题 · 学习计划 · 学习记录")
     st.divider()
@@ -695,10 +690,10 @@ with tabs[4]:
 
 with tabs[5]:
     st.subheader("学习记录")
-    with sqlite3.connect(DB_PATH) as conn:
-        rows = conn.execute(
-            "SELECT created_at,module,prompt,result FROM learning_log ORDER BY id DESC LIMIT 30"
-        ).fetchall()
+    rows = [
+        (r.get("created_at", ""), r.get("module", ""), r.get("prompt", ""), r.get("result", ""))
+        for r in sb.table("learning_log").select("*").eq("user_id", USER_ID).order("created_at", desc=True).limit(30).execute().data
+    ]
     if not rows:
         st.info("暂时没有学习记录。使用其他功能后，这里会自动保存记录。")
     else:
@@ -716,13 +711,11 @@ with tabs[6]:
     st.subheader("📕 AI智能错题本")
     st.write("自动保存代码错误，分析错误原因，帮助你复习和提高。")
     # 读取错题数据库
-    with sqlite3.connect(DB_PATH) as conn:
-        rows = conn.execute("""
-            SELECT id, created_at, code, error,
-                   diagnosis, corrected_code, topic, status
-            FROM wrong_answers
-            ORDER BY id DESC
-        """).fetchall()
+    rows = [
+        (r.get("id"), r.get("created_at", ""), r.get("code", ""), r.get("error", ""),
+         r.get("diagnosis", ""), r.get("corrected_code", ""), r.get("topic", ""), r.get("status", "未复习"))
+        for r in sb.table("wrong_answers").select("*").eq("user_id", USER_ID).order("created_at", desc=True).execute().data
+    ]
     # 错题统计
     total = len(rows)
     reviewed = sum(1 for row in rows if row[7] == "已复习")
@@ -770,21 +763,13 @@ with tabs[6]:
                         "✅ 标记已复习",
                         key=f"review_{wrong_id}"
                     ):
-                        with sqlite3.connect(DB_PATH) as conn:
-                            conn.execute(
-                                "UPDATE wrong_answers SET status=? WHERE id=?",
-                                ("已复习", wrong_id)
-                            )
+                        sb.table("wrong_answers").update({"status": "已复习"}).eq("id", wrong_id).eq("user_id", USER_ID).execute()
                         st.rerun()
                 if col_b.button(
                     "🗑️ 删除错题",
                     key=f"delete_{wrong_id}"
                 ):
-                    with sqlite3.connect(DB_PATH) as conn:
-                        conn.execute(
-                            "DELETE FROM wrong_answers WHERE id=?",
-                            (wrong_id,)
-                        )
+                    sb.table("wrong_answers").delete().eq("id", wrong_id).eq("user_id", USER_ID).execute()
                     st.rerun()
 
 # ==============================
@@ -794,27 +779,21 @@ with tabs[7]:
     st.subheader("📊 学习数据看板")
     st.write("汇总学习活动与错题复习情况，帮助学生了解学习进度。")
 
-    with sqlite3.connect(DB_PATH) as conn:
-        learning_total = conn.execute(
-            "SELECT COUNT(*) FROM learning_log"
-        ).fetchone()[0]
-        wrong_total = conn.execute(
-            "SELECT COUNT(*) FROM wrong_answers"
-        ).fetchone()[0]
-        reviewed_total = conn.execute(
-            "SELECT COUNT(*) FROM wrong_answers WHERE status=?",
-            ("已复习",)
-        ).fetchone()[0]
-        module_rows = conn.execute(
-            "SELECT module, COUNT(*) FROM learning_log GROUP BY module ORDER BY COUNT(*) DESC"
-        ).fetchall()
-        daily_rows = conn.execute(
-            """SELECT substr(created_at, 1, 10) AS day, COUNT(*)
-               FROM learning_log GROUP BY day ORDER BY day DESC LIMIT 14"""
-        ).fetchall()
-        recent_rows = conn.execute(
-            "SELECT created_at, module, prompt FROM learning_log ORDER BY id DESC LIMIT 10"
-        ).fetchall()
+    log_data = sb.table("learning_log").select("created_at,module,prompt").eq("user_id", USER_ID).execute().data
+    wrong_data = sb.table("wrong_answers").select("status").eq("user_id", USER_ID).execute().data
+    learning_total = len(log_data)
+    wrong_total = len(wrong_data)
+    reviewed_total = sum(1 for r in wrong_data if r.get("status") == "已复习")
+    module_counts = {}
+    daily_counts = {}
+    for r in log_data:
+        module_counts[r.get("module", "")] = module_counts.get(r.get("module", ""), 0) + 1
+        day = str(r.get("created_at", ""))[:10]
+        daily_counts[day] = daily_counts.get(day, 0) + 1
+    module_rows = sorted(module_counts.items(), key=lambda x: x[1], reverse=True)
+    daily_rows = sorted(daily_counts.items(), reverse=True)[:14]
+    recent_rows = sorted(log_data, key=lambda r: r.get("created_at", ""), reverse=True)[:10]
+    recent_rows = [(r.get("created_at", ""), r.get("module", ""), r.get("prompt", "")) for r in recent_rows]
 
     not_reviewed = wrong_total - reviewed_total
     review_rate = (reviewed_total / wrong_total * 100) if wrong_total else 0
@@ -879,12 +858,11 @@ with tabs[8]:
     st.subheader("🧠 AI薄弱知识点分析与智能推荐")
     st.write("根据错题本中的历史错题，识别高频薄弱知识点，并给出可执行的复习建议。")
 
-    with sqlite3.connect(DB_PATH) as conn:
-        weak_rows = conn.execute("""
-            SELECT knowledge_point, topic, diagnosis, error, code, status, error_type
-            FROM wrong_answers
-            ORDER BY id DESC
-        """).fetchall()
+    weak_rows = [
+        (r.get("knowledge_point"), r.get("topic"), r.get("diagnosis"), r.get("error"),
+         r.get("code"), r.get("status"), r.get("error_type"))
+        for r in sb.table("wrong_answers").select("*").eq("user_id", USER_ID).order("created_at", desc=True).execute().data
+    ]
 
     if not weak_rows:
         st.info("目前还没有错题数据。请先使用「AI智能出题」或「代码诊断」，系统会根据错题生成分析。")
@@ -970,22 +948,19 @@ with tabs[9]:
         "当前指标是学习行为与错题表现的参考，不等同于标准化能力测评。"
     )
 
-    with sqlite3.connect(DB_PATH) as conn:
-        profile_wrong_rows = conn.execute("""
-            SELECT knowledge_point, topic, diagnosis, error, code, status, error_type
-            FROM wrong_answers
-            ORDER BY id DESC
-        """).fetchall()
-        profile_log_rows = conn.execute("""
-            SELECT created_at, module, prompt
-            FROM learning_log
-            ORDER BY id DESC
-        """).fetchall()
-        profile_score_rows = conn.execute("""
-            SELECT exam_date, exam_name, total_questions, correct_questions
-            FROM exam_scores
-            ORDER BY exam_date ASC, id ASC
-        """).fetchall()
+    profile_wrong_rows = [
+        (r.get("knowledge_point"), r.get("topic"), r.get("diagnosis"), r.get("error"),
+         r.get("code"), r.get("status"), r.get("error_type"))
+        for r in sb.table("wrong_answers").select("*").eq("user_id", USER_ID).execute().data
+    ]
+    profile_log_rows = [
+        (r.get("created_at", ""), r.get("module", ""), r.get("prompt", ""))
+        for r in sb.table("learning_log").select("*").eq("user_id", USER_ID).execute().data
+    ]
+    profile_score_rows = [
+        (r.get("exam_date", ""), r.get("exam_name", ""), r.get("total_questions", 0), r.get("correct_questions", 0))
+        for r in sb.table("exam_scores").select("*").eq("user_id", USER_ID).order("exam_date").execute().data
+    ]
 
     profile_report = build_weak_point_report(profile_wrong_rows) if profile_wrong_rows else []
     activity_total = len(profile_log_rows)
@@ -1457,27 +1432,28 @@ with tabs[10]:
         elif correct_questions > total_questions:
             st.error("答对题数不能大于总题数，请检查录入。")
         else:
-            with sqlite3.connect(DB_PATH) as conn:
-                conn.execute(
-                    """INSERT INTO exam_scores
-                    (exam_date, exam_name, subject, total_questions, correct_questions,
-                     duration_minutes, notes, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (exam_date.isoformat(), exam_name.strip(), subject,
-                     int(total_questions), int(correct_questions), float(duration),
-                     notes.strip()[:1000], datetime.now().isoformat(timespec="seconds"))
-                )
+            sb.table("exam_scores").insert({
+                "user_id": USER_ID,
+                "exam_date": exam_date.isoformat(),
+                "exam_name": exam_name.strip(),
+                "subject": subject,
+                "total_questions": int(total_questions),
+                "correct_questions": int(correct_questions),
+                "duration_minutes": float(duration),
+                "notes": notes.strip()[:1000],
+                "created_at": datetime.now().isoformat(timespec="seconds"),
+            }).execute()
             save_log("学习成绩管理", exam_name.strip(),
                      f"{correct_questions}/{total_questions}，正确率 {correct_questions / total_questions * 100:.1f}%")
             st.success("成绩已保存！")
             st.rerun()
 
-    with sqlite3.connect(DB_PATH) as conn:
-        score_rows = conn.execute(
-            """SELECT id, exam_date, exam_name, subject, total_questions,
-                      correct_questions, duration_minutes, notes
-               FROM exam_scores ORDER BY exam_date ASC, id ASC"""
-        ).fetchall()
+    score_rows = [
+        (r.get("id"), r.get("exam_date", ""), r.get("exam_name", ""), r.get("subject", "Python"),
+         r.get("total_questions", 0), r.get("correct_questions", 0),
+         r.get("duration_minutes", 0), r.get("notes", ""))
+        for r in sb.table("exam_scores").select("*").eq("user_id", USER_ID).order("exam_date").execute().data
+    ]
 
     st.divider()
     st.markdown("### 成绩概览")
@@ -1523,8 +1499,7 @@ with tabs[10]:
         }
         selected_score = st.selectbox("选择需要删除的成绩记录", list(score_options.keys()), key="delete_score_choice")
         if st.button("删除选中的成绩记录", key="delete_exam_score"):
-            with sqlite3.connect(DB_PATH) as conn:
-                conn.execute("DELETE FROM exam_scores WHERE id=?", (score_options[selected_score],))
+            sb.table("exam_scores").delete().eq("id", score_options[selected_score]).eq("user_id", USER_ID).execute()
             st.success("已删除选中的成绩记录。")
             st.rerun()
 
@@ -1534,77 +1509,43 @@ with tabs[10]:
 # ==============================
 with tabs[11]:
     st.subheader("🛡️ 数据安全与导出中心")
-    st.write("集中查看本地数据状态，并在竞赛演示或更换电脑前备份学习记录。")
+    st.write("查看当前账号的云端数据状态，并导出个人学习记录。")
 
     table_specs = {
         "learning_log": ("学习活动记录", "学习活动记录.csv"),
         "wrong_answers": ("AI智能错题本", "AI智能错题本.csv"),
         "exam_scores": ("学习成绩记录", "学习成绩记录.csv"),
     }
-
+    cloud_data = {}
     counts = {}
-    table_columns = {}
-    with sqlite3.connect(DB_PATH) as conn:
-        for table_name, (display_name, _) in table_specs.items():
-            info = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
-            table_columns[table_name] = [item[1] for item in info]
-            counts[table_name] = conn.execute(
-                f"SELECT COUNT(*) FROM {table_name}"
-            ).fetchone()[0]
+    for table_name, (display_name, _) in table_specs.items():
+        result = sb.table(table_name).select("*").eq("user_id", USER_ID).execute().data
+        cloud_data[table_name] = result
+        counts[table_name] = len(result)
 
-    st.markdown("### 本地数据状态")
+    st.markdown("### 当前账号云端数据状态")
     metric_cols = st.columns(3)
     for col, table_name in zip(metric_cols, table_specs):
         col.metric(table_specs[table_name][0], counts[table_name])
 
-    st.caption(f"数据库位置：{DB_PATH.as_posix()} · 数据保存在本机项目目录中。")
-    st.divider()
-
-    st.markdown("### 一键备份完整数据库")
-    st.write("备份文件包含学习记录、错题本和成绩记录。请妥善保存，不要公开分享含有个人学习内容的数据库。")
-
-    if DB_PATH.exists():
-        backup_buffer = io.BytesIO()
-        fd, backup_path = tempfile.mkstemp(suffix=".db")
-        os.close(fd)  # Windows下先关闭临时文件句柄，再交给SQLite打开
-        try:
-            with sqlite3.connect(DB_PATH) as source_conn:
-                with sqlite3.connect(backup_path) as backup_conn:
-                    source_conn.backup(backup_conn)
-            with open(backup_path, "rb") as backup_file:
-                backup_buffer.write(backup_file.read())
-        finally:
-            try:
-                os.remove(backup_path)
-            except OSError:
-                pass
-        backup_buffer.seek(0)
-        st.download_button(
-            "⬇️ 下载完整数据库备份",
-            data=backup_buffer.getvalue(),
-            file_name=f"zhixue_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db",
-            mime="application/x-sqlite3",
-            key="download_full_db_backup",
-        )
-    else:
-        st.warning("尚未找到数据库文件，暂时无法生成备份。")
-
+    st.caption("数据存储位置：Supabase 云端数据库。当前页面仅显示已登录学生自己的记录。")
     st.divider()
     st.markdown("### 分表导出 CSV")
-    st.write("CSV文件可使用Excel打开，便于整理学习过程数据或制作竞赛展示材料。")
+    st.write("CSV文件可使用Excel打开。导出内容仅包含当前登录账号的数据。")
     for table_name, (display_name, filename) in table_specs.items():
-        with sqlite3.connect(DB_PATH) as conn:
-            cursor = conn.execute(f"SELECT * FROM {table_name} ORDER BY id ASC")
-            rows = cursor.fetchall()
-            headers = [item[0] for item in cursor.description]
-
-        csv_buffer = io.StringIO()
-        writer = csv.writer(csv_buffer)
-        writer.writerow(headers)
-        writer.writerows(rows)
+        rows = cloud_data[table_name]
+        if rows:
+            headers = list(rows[0].keys())
+            csv_buffer = io.StringIO()
+            writer = csv.DictWriter(csv_buffer, fieldnames=headers)
+            writer.writeheader()
+            writer.writerows(rows)
+            csv_content = "\ufeff" + csv_buffer.getvalue()
+        else:
+            csv_content = ""
         st.download_button(
             f"导出{display_name}（CSV，{len(rows)}条）",
-            data="\ufeff" + csv_buffer.getvalue(),
+            data=csv_content,
             file_name=filename,
             mime="text/csv",
             key=f"export_{table_name}_csv",
