@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from pypdf import PdfReader
 from supabase import create_client
+from pathlib import Path
 
 load_dotenv()
 
