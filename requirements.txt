@@ -5,3 +5,4 @@ pypdf>=4.0
 matplotlib>=3.8
 numpy>=1.26
 reportlab>=4.0
+supabase>=2.0.0
